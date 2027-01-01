@@ -10,7 +10,7 @@
 #   sbx env run --env-arg agent=codex      # OpenAI Codex
 #   sbx env run --env-arg agent=opencode   # OpenCode (use this for Grok via xAI)
 #   sbx env rm  --env-arg agent=codex
-# Each agent gets its own sandbox (<agent>-haruko-hatoyama).
+# Each agent gets its own sandbox (<agent>-haruko-hatoyama-modern-ja).
 #
 # Ruby and Re:VIEW are available inside the sandbox, so `bundle exec rake epub`
 # builds the EPUB (see the mixin under sbx/review/).
@@ -23,7 +23,7 @@ args:
     description: Coding agent to run in the sandbox (opencode is the route to Grok)
     enum: [claude, codex, opencode]
 
-name: ${{ env.args.agent }}-haruko-hatoyama
+name: ${{ env.args.agent }}-haruko-hatoyama-modern-ja
 
 agent: ${{ env.args.agent }}
 kits:

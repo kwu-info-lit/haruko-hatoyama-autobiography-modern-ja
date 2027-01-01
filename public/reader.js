@@ -3,7 +3,7 @@ import { Pager } from './lib/pager.js'
 import { SearchIndex } from './lib/search.js'
 
 const BOOK_URL = 'book.epub'
-const STORAGE_KEY = 'hatoyama-reader:v2'
+const STORAGE_KEY = 'hatoyama-modern-ja-reader:v1'
 const FONT_SIZES = [14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32]
 const LINE_HEIGHTS = { tight: 1.75, normal: 1.95, loose: 2.25 }
 

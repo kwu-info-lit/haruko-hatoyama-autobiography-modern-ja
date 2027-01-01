@@ -1,8 +1,19 @@
-# Haruko Hatoyama's Autobiography - E-Book Project
+# Haruko Hatoyama's Autobiography (Modern Japanese Edition) - E-Book Project
 
-This repository contains the source files and content for generating the EPUB version of the **Autobiography of Haruko Hatoyama** (1929).
+This repository contains the source files and content for generating the **modern Japanese translation** EPUB and web reader of the **Autobiography of Haruko Hatoyama** (1929).
 
 The project is built using the [Re:VIEW](https://github.com/kmuto/review) digital publishing framework (version 5.0).
+
+---
+
+## Source & Credits
+
+This modern Japanese edition is based on the faithful digital archive of the 1929 original text:
+
+- **Source archive**: [`kwu-info-lit/haruko-hatoyama-autobiography`](https://github.com/kwu-info-lit/haruko-hatoyama-autobiography) (imported from commit `6d2edb9`)
+- Original transcription, proofreading, and digital edition production credits are preserved in `config.yml` and displayed in the reader.
+
+The initial commit of this repository imports the proofread original text as-is (one paragraph per line), allowing paragraph-by-paragraph comparison between the original text and the modern Japanese translation via `git diff`.
 
 ---
 
@@ -10,7 +21,7 @@ The project is built using the [Re:VIEW](https://github.com/kmuto/review) digita
 
 **Haruko Hatoyama** (1861–1938) was a prominent Japanese educator, co-founder of Kyoritsu Women's University, and the matriarch of the influential Hatoyama political family.
 
-This autobiography was originally serialized as a series of articles in the magazine *Shin-Katei* between 1916 and 1918. In 1929, it was compiled and published as an appendix to *The Life of Hatoyama*. Rather than focusing on her individual achievements, the narrative centers heavily on her family life, her devotion to her husband Kazuo Hatoyama, and the education of her children. As she writes in the preface, her life was entirely dedicated to her husband and children, making their stories inseparable from her own autobiography.
+This autobiography was originally serialized as a series of articles in the magazine *Shin-Katei* between 1916 and 1918. In 1929, it was compiled and published as an appendix to *The Life of Hatoyama*. Rather than focusing on her individual achievements, the narrative centers heavily on her family life, her devotion to her husband Kazuo Hatoyama, and the education of her children.
 
 ---
 
@@ -65,7 +76,7 @@ bundle exec review-epubmaker config.yml
 
 ## Publishing (GitHub Pages)
 
-The EPUB and the web reader in `public/` are published by GitHub Actions (`.github/workflows/pages.yml`):
+The EPUB and the web reader in `public/` are published to GitHub Pages (<https://kwu-info-lit.github.io/haruko-hatoyama-autobiography-modern-ja/>) by GitHub Actions (`.github/workflows/pages.yml`):
 
 * **Push to `main`**: builds `book.epub` with Re:VIEW and deploys it together with `public/` to GitHub Pages.
 * **Pull requests**: build only; the generated EPUB is attached to the workflow run as the `book-epub` artifact.
@@ -89,7 +100,7 @@ sbx env rm     # remove the sandbox
 
 ### Choosing the agent
 
-Claude Code is the default. Select another agent with `--env-arg agent=...`, and pass the same value to `plan`, `run` and `rm`. Each agent gets its own sandbox named `<agent>-haruko-hatoyama`.
+Claude Code is the default. Select another agent with `--env-arg agent=...`, and pass the same value to `plan`, `run` and `rm`. Each agent gets its own sandbox named `<agent>-haruko-hatoyama-modern-ja`.
 
 | Agent | Command | API key (store once on the host) |
 |---|---|---|
@@ -114,6 +125,7 @@ Inside the sandbox, `bundle exec rake epub` works as usual. The Re:VIEW toolchai
   * **`contents/chaps/`**: The main chapters of the autobiography (written in Re:VIEW markup format `.re`).
 * **`public/`**: Browser-based EPUB reader published on GitHub Pages (see `public/README.md`).
 * **`images/`**: Image assets used in the book (covers, illustrations).
+* **`fonts/`**: Embedded fonts (`Shippori Mincho`).
 * **`sty/`**: LaTeX stylesheets and macro files (used for PDF generation).
 * **`lib/tasks/`**: Custom Rake tasks (`review.rake`).
 * **`catalog.yml`**: Defines the book's table of contents and chapter ordering.
