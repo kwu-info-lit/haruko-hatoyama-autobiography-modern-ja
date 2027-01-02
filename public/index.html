@@ -18,14 +18,20 @@
     <symbol id="i-toc" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
     <symbol id="i-type" viewBox="0 0 24 24"><path d="M3 19 8.5 5h1L15 19M5.2 14h7.6M15.5 19l3.2-8h.6l3.2 8M16.6 16.4h4.8"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4.5h10a1 1 0 0 1 1 1V20l-6-3.8L6 20V5.5a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5m0-5-8.5 8.5M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 14.5 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
 </svg>
 
 <div id="loader" role="status" aria-live="polite">
     <div class="loader-mark">
         <span class="loader-title">自叙伝</span>
+        <span class="loader-edition">現代語訳</span>
         <span class="loader-author">鳩山春子</span>
     </div>
     <div class="loader-bar"><div id="loader-progress"></div></div>
@@ -36,19 +42,43 @@
 <main id="stage" aria-label="本文">
     <div id="viewport"><div id="content" class="epub-body"></div></div>
     <div id="running-head" aria-hidden="true"></div>
+    <div id="bookmark-ribbon" aria-hidden="true" hidden></div>
     <div id="folio" aria-hidden="true"></div>
+    <button id="cover-hint" class="cover-hint" hidden></button>
     <button class="edge-nav edge-left" id="edge-left" tabindex="-1"><svg class="icon"><use href="#i-left"/></svg></button>
     <button class="edge-nav edge-right" id="edge-right" tabindex="-1"><svg class="icon"><use href="#i-right"/></svg></button>
 </main>
 
+<div id="search-nav" role="region" aria-label="検索結果の移動" hidden>
+    <button id="search-nav-list" class="search-nav-query" title="検索結果一覧を開く">
+        <svg class="icon"><use href="#i-search"/></svg>
+        <span id="search-nav-query"></span>
+    </button>
+    <span id="search-nav-count"></span>
+    <div class="search-nav-actions">
+        <button id="search-prev" class="icon-button" aria-label="前の検索結果" title="前の検索結果 (Shift+F3)">
+            <svg class="icon"><use href="#i-up"/></svg>
+        </button>
+        <button id="search-next" class="icon-button" aria-label="次の検索結果" title="次の検索結果 (F3)">
+            <svg class="icon"><use href="#i-down"/></svg>
+        </button>
+        <button id="search-nav-close" class="icon-button" aria-label="検索結果を閉じる" title="閉じる (Esc)">
+            <svg class="icon"><use href="#i-close"/></svg>
+        </button>
+    </div>
+</div>
+
 <header id="topbar" class="chrome">
-    <button id="toc-button" class="icon-button" aria-label="目次" title="目次 (T)" aria-controls="toc-panel">
+    <button id="toc-button" class="icon-button" aria-label="目次としおり" title="目次 (T)" aria-controls="toc-panel">
         <svg class="icon"><use href="#i-toc"/></svg>
     </button>
     <div class="topbar-title">
         <span id="book-title"></span>
         <span id="book-author"></span>
     </div>
+    <button id="bookmark-button" class="icon-button" aria-label="しおりを挟む" title="しおり (B)" aria-pressed="false">
+        <svg class="icon"><use href="#i-bookmark"/></svg>
+    </button>
     <button id="search-button" class="icon-button" aria-label="本文検索" title="本文検索 (/)" aria-controls="search-panel">
         <svg class="icon"><use href="#i-search"/></svg>
     </button>
@@ -70,9 +100,14 @@
 
 <div id="scrim" hidden></div>
 
-<aside id="toc-panel" class="panel panel-start" role="dialog" aria-modal="true" aria-labelledby="toc-heading" hidden>
+<aside id="toc-panel" class="panel panel-start" role="dialog" aria-modal="true" aria-label="目次としおり" hidden>
     <div class="panel-header">
-        <h2 id="toc-heading">目次</h2>
+        <div class="panel-tabs" role="tablist" aria-label="目次としおり">
+            <button id="tab-toc" type="button" class="panel-tab" role="tab" aria-selected="true" aria-controls="toc-view">目次</button>
+            <button id="tab-bookmarks" type="button" class="panel-tab" role="tab" aria-selected="false" aria-controls="bookmarks-view">
+                しおり<span id="bookmarks-badge" class="tab-badge" hidden></span>
+            </button>
+        </div>
         <button class="icon-button" data-close aria-label="閉じる"><svg class="icon"><use href="#i-close"/></svg></button>
     </div>
     <div class="panel-body">
@@ -81,13 +116,33 @@
             <div>
                 <p class="book-card-title" id="card-title"></p>
                 <p class="book-card-author" id="card-author"></p>
+                <p class="book-card-meta" id="card-meta"></p>
             </div>
         </div>
-        <nav aria-label="章"><ol id="toc-list" class="toc-list"></ol></nav>
-        <details class="credits">
-            <summary>電子版制作</summary>
-            <ul id="credits"></ul>
-        </details>
+        <div id="toc-view" role="tabpanel" aria-labelledby="tab-toc">
+            <nav aria-label="章"><ol id="toc-list" class="toc-list"></ol></nav>
+            <div class="panel-links">
+                <a class="panel-link" href="book.epub" download="hatoyama-haruko-autobiography-modern-ja.epub">
+                    <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+                    <span>EPUB をダウンロード</span>
+                </a>
+                <a class="panel-link" href="https://kwu-info-lit.github.io/haruko-hatoyama-autobiography/" target="_blank" rel="noopener noreferrer">
+                    <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+                    <span>原本（1929年）を読む</span>
+                </a>
+            </div>
+            <details class="credits">
+                <summary>電子版制作</summary>
+                <ul id="credits"></ul>
+            </details>
+        </div>
+        <div id="bookmarks-view" role="tabpanel" aria-labelledby="tab-bookmarks" hidden>
+            <p id="bookmarks-empty" class="bookmarks-empty">
+                まだしおりがありません。<br>
+                上部のしおりボタン（または B キー）で現在のページを保存できます。
+            </p>
+            <ol id="bookmarks-list" class="bookmarks-list"></ol>
+        </div>
     </div>
 </aside>
 
@@ -98,7 +153,7 @@
     </div>
     <form id="search-form" class="search-form" role="search">
         <svg class="icon"><use href="#i-search"/></svg>
-        <input id="search-input" type="search" placeholder="語句を入力" autocomplete="off" enterkeyhint="search" aria-label="検索語">
+        <input id="search-input" type="search" placeholder="本文を検索" autocomplete="off" enterkeyhint="search" aria-label="検索語">
     </form>
     <p id="search-status" class="search-status" aria-live="polite"></p>
     <ol id="search-results" class="search-results"></ol>
@@ -135,7 +190,7 @@
             <button data-value="horizontal">横書き</button>
         </div>
     </div>
-    <div class="setting">
+    <div class="setting" id="setting-ruby" hidden>
         <span class="setting-label">ふりがな</span>
         <div class="segmented" data-setting="ruby">
             <button data-value="on">表示</button>
