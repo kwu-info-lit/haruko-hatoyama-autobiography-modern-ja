@@ -43,7 +43,7 @@ function sanitizeSettings(raw) {
         font: VALID_FONTS.has(s.font) ? s.font : 'mincho',
         writing: VALID_WRITING.has(s.writing) ? s.writing : 'vertical',
         ruby: VALID_RUBY.has(s.ruby) ? s.ruby : 'on',
-        theme: VALID_THEMES.has(s.theme) ? s.theme : 'auto',
+        theme: VALID_THEMES.has(s.theme) ? s.theme : 'sepia',
     }
 }
 
