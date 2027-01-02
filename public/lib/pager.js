@@ -71,23 +71,23 @@ export class Pager extends EventTarget {
     }
 
     async next() {
-        if (this.page < this.pages - 1) {
-            this.#setPage(this.page + 1, null, { animate: 1 })
-            return true
-        }
+        if (this.page < this.pages - 1)
+            return this.display(this.section, { page: this.page + 1 }, { animate: 1 })
         if (this.section < this.book.spine.length - 1)
             return this.display(this.section + 1, { page: 0 }, { animate: 1 })
+        if (this.#activeRender)
+            return this.display(this.section, { page: this.page })
         this.#pulseBoundary(1)
         return false
     }
 
     async prev() {
-        if (this.page > 0) {
-            this.#setPage(this.page - 1, null, { animate: -1 })
-            return true
-        }
+        if (this.page > 0)
+            return this.display(this.section, { page: this.page - 1 }, { animate: -1 })
         if (this.section > 0)
             return this.display(this.section - 1, { page: 'last' }, { animate: -1 })
+        if (this.#activeRender)
+            return this.display(this.section, { page: this.page })
         this.#pulseBoundary(-1)
         return false
     }

@@ -6,6 +6,7 @@ const BOOK_URL = 'book.epub'
 const STORAGE_KEY = 'hatoyama-modern-ja-reader:v1'
 const FONT_SIZES = [14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32]
 const LINE_HEIGHTS = { tight: 1.75, normal: 1.95, loose: 2.25 }
+const VALID_LINE_HEIGHTS = new Set(Object.keys(LINE_HEIGHTS))
 const VALID_FONTS = new Set(['mincho', 'gothic'])
 const VALID_WRITING = new Set(['vertical', 'horizontal'])
 const VALID_RUBY = new Set(['on', 'off'])
@@ -38,7 +39,7 @@ function sanitizeSettings(raw) {
     const fontSize = FONT_SIZES.includes(s.fontSize) ? s.fontSize : defaultSize
     return {
         fontSize,
-        lineHeight: s.lineHeight in LINE_HEIGHTS ? s.lineHeight : 'normal',
+        lineHeight: VALID_LINE_HEIGHTS.has(s.lineHeight) ? s.lineHeight : 'normal',
         font: VALID_FONTS.has(s.font) ? s.font : 'mincho',
         writing: VALID_WRITING.has(s.writing) ? s.writing : 'vertical',
         ruby: VALID_RUBY.has(s.ruby) ? s.ruby : 'on',
@@ -152,6 +153,7 @@ class App {
     #searchTotal = 0
     #searchHitIndex = -1
     #searchButtons = []
+    #searchNavToken = 0
 
     async start() {
         this.applySettings({ relayout: false })
@@ -529,6 +531,10 @@ class App {
             this.toast('しおりを外しました', 2200)
             return
         }
+        if (bookmarks.length >= MAX_BOOKMARKS) {
+            this.toast(`しおりは最大 ${MAX_BOOKMARKS} 件までです。不要なしおりを削除してから追加してください`, 3500)
+            return
+        }
         const section = this.pager.section
         const path = this.book.spine[section].path
         const anchor = this.pager.currentAnchor()
@@ -549,7 +555,6 @@ class App {
             if (a.anchor.block !== b.anchor.block) return a.anchor.block - b.anchor.block
             return a.anchor.offset - b.anchor.offset
         })
-        if (bookmarks.length > MAX_BOOKMARKS) bookmarks.length = MAX_BOOKMARKS
         this.#renderBookmarks()
         this.#updateBookmarkState()
         persist()
@@ -903,13 +908,14 @@ class App {
     async #showHitByIndex(index) {
         const hits = this.#searchHits
         if (!hits.length) return
+        const token = ++this.#searchNavToken
         const i = ((index % hits.length) + hits.length) % hits.length
         this.#searchHitIndex = i
         const hit = hits[i]
 
         this.closePanels()
         const ok = await this.pager.display(hit.section, { anchor: hit.start })
-        if (!ok) return
+        if (!ok || token !== this.#searchNavToken || this.#searchHits !== hits || this.#searchHitIndex !== i) return
 
         this.#clearHighlight()
         if (globalThis.Highlight && CSS.highlights) {
@@ -956,6 +962,7 @@ class App {
     }
 
     #dismissSearchNav() {
+        this.#searchNavToken++
         this.#clearHighlight()
         this.#searchHitIndex = -1
         for (const b of this.#searchButtons) b.removeAttribute('aria-current')

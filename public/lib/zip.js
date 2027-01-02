@@ -48,7 +48,10 @@ export class ZipArchive {
 
         if (entry.method === 0) return data.slice()
         if (entry.method !== 8) throw new Error(`未対応の圧縮形式です (${entry.method}): ${name}`)
-        if (data.byteLength === 0) return new Uint8Array(0)
+        if (data.byteLength === 0) {
+            if (entry.size === 0) return new Uint8Array(0)
+            throw new Error(`ZIPの圧縮データが不正です: ${name}`)
+        }
 
         const stream = new Blob([data]).stream()
             .pipeThrough(new DecompressionStream('deflate-raw'))
