@@ -4,6 +4,7 @@ import { SearchIndex } from './lib/search.js'
 
 const BOOK_URL = 'book.epub'
 const STORAGE_KEY = 'hatoyama-modern-ja-reader:v1'
+const SETTINGS_VERSION = 2
 const FONT_SIZES = [14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32]
 const LINE_HEIGHTS = { tight: 1.75, normal: 1.95, loose: 2.25 }
 const VALID_LINE_HEIGHTS = new Set(Object.keys(LINE_HEIGHTS))
@@ -33,18 +34,38 @@ const storage = {
     },
 }
 
-function sanitizeSettings(raw) {
-    const s = raw && typeof raw === 'object' ? raw : {}
-    const defaultSize = matchMedia('(max-width: 640px)').matches ? 17 : 19
-    const fontSize = FONT_SIZES.includes(s.fontSize) ? s.fontSize : defaultSize
+function defaultSettings() {
     return {
-        fontSize,
-        lineHeight: VALID_LINE_HEIGHTS.has(s.lineHeight) ? s.lineHeight : 'normal',
-        font: VALID_FONTS.has(s.font) ? s.font : 'mincho',
-        writing: VALID_WRITING.has(s.writing) ? s.writing : 'vertical',
-        ruby: VALID_RUBY.has(s.ruby) ? s.ruby : 'on',
-        theme: VALID_THEMES.has(s.theme) ? s.theme : 'sepia',
+        fontSize: matchMedia('(max-width: 640px)').matches ? 17 : 19,
+        lineHeight: 'normal',
+        font: 'mincho',
+        writing: 'vertical',
+        ruby: 'on',
+        theme: 'sepia',
     }
+}
+
+function sanitizeUserSettings(raw, version) {
+    const s = raw && typeof raw === 'object' ? raw : {}
+    const out = {}
+    if (FONT_SIZES.includes(s.fontSize)) out.fontSize = s.fontSize
+    if (VALID_LINE_HEIGHTS.has(s.lineHeight)) out.lineHeight = s.lineHeight
+    if (VALID_FONTS.has(s.font)) out.font = s.font
+    if (VALID_WRITING.has(s.writing)) out.writing = s.writing
+    if (VALID_RUBY.has(s.ruby)) out.ruby = s.ruby
+    if (VALID_THEMES.has(s.theme)) out.theme = s.theme
+
+    // v1 persisted every setting (including defaults) on initial load, with 'auto' as the theme default.
+    // Drop entries matching the v1 defaults so returning visitors receive the 'sepia' default without
+    // losing any settings they explicitly customized.
+    if (version < 2) {
+        const defaults = defaultSettings()
+        for (const [key, value] of Object.entries(defaults)) {
+            if (out[key] === value) delete out[key]
+        }
+        if (out.theme === 'auto') delete out.theme
+    }
+    return out
 }
 
 function sanitizeAnchor(raw) {
@@ -80,7 +101,9 @@ function sanitizeBookmarks(raw) {
 }
 
 const saved = storage.load()
-const settings = sanitizeSettings(saved.settings)
+const savedVersion = Number.isInteger(saved.settingsVersion) ? saved.settingsVersion : 1
+const userSettings = sanitizeUserSettings(saved.settings, savedVersion)
+const settings = { ...defaultSettings(), ...userSettings }
 let position = saved.position && typeof saved.position.path === 'string'
     ? { path: saved.position.path, anchor: sanitizeAnchor(saved.position.anchor) } : null
 let bookmarks = sanitizeBookmarks(saved.bookmarks)
@@ -88,7 +111,12 @@ let bookmarks = sanitizeBookmarks(saved.bookmarks)
 let persistTimer
 const persistNow = () => {
     clearTimeout(persistTimer)
-    storage.save({ settings, position, bookmarks })
+    storage.save({
+        settingsVersion: SETTINGS_VERSION,
+        settings: userSettings,
+        position,
+        bookmarks,
+    })
 }
 const persist = () => {
     clearTimeout(persistTimer)
@@ -156,7 +184,7 @@ class App {
     #searchNavToken = 0
 
     async start() {
-        this.applySettings({ relayout: false })
+        this.applySettings({ relayout: false, save: false })
         loader.message('本を読み込んでいます…')
         const buffer = await fetchWithProgress(BOOK_URL, f => loader.progress(f * .8))
         loader.message('書体を準備しています…')
@@ -748,7 +776,7 @@ class App {
 
     // ---- settings -------------------------------------------------------
 
-    applySettings({ relayout = true } = {}) {
+    applySettings({ relayout = true, save = true } = {}) {
         // Read the position before any style change alters the layout.
         const anchor = relayout && this.pager?.section >= 0 ? this.pager.currentAnchor() : null
         const root = document.documentElement
@@ -789,7 +817,7 @@ class App {
             this.pager.relayout({ vertical, anchor })
             this.#updateEdgeStates()
         }
-        persist()
+        if (save) persist()
     }
 
     #bindSettings() {
@@ -817,20 +845,25 @@ class App {
             group.addEventListener('click', e => {
                 const b = e.target.closest('button[data-value]')
                 if (!b) return
-                settings[group.dataset.setting] = b.dataset.value
+                const key = group.dataset.setting
+                const value = b.dataset.value
+                userSettings[key] = value
+                settings[key] = value
                 this.applySettings()
             })
         }
         const step = delta => {
             const i = FONT_SIZES.indexOf(settings.fontSize)
             const current = i < 0 ? FONT_SIZES.findIndex(s => s >= settings.fontSize) : i
-            settings.fontSize = FONT_SIZES[Math.max(0, Math.min(FONT_SIZES.length - 1, current + delta))]
+            const next = FONT_SIZES[Math.max(0, Math.min(FONT_SIZES.length - 1, current + delta))]
+            userSettings.fontSize = next
+            settings.fontSize = next
             this.applySettings()
         }
         $('#font-smaller').addEventListener('click', () => step(-1))
         $('#font-larger').addEventListener('click', () => step(1))
 
-        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.applySettings({ relayout: false }))
+        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.applySettings({ relayout: false, save: false }))
     }
 
     // ---- search ---------------------------------------------------------
