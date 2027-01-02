@@ -6,6 +6,11 @@ const BOOK_URL = 'book.epub'
 const STORAGE_KEY = 'hatoyama-modern-ja-reader:v1'
 const FONT_SIZES = [14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32]
 const LINE_HEIGHTS = { tight: 1.75, normal: 1.95, loose: 2.25 }
+const VALID_FONTS = new Set(['mincho', 'gothic'])
+const VALID_WRITING = new Set(['vertical', 'horizontal'])
+const VALID_RUBY = new Set(['on', 'off'])
+const VALID_THEMES = new Set(['auto', 'light', 'sepia', 'dark'])
+const MAX_BOOKMARKS = 200
 
 const $ = selector => document.querySelector(selector)
 
@@ -14,7 +19,8 @@ const $ = selector => document.querySelector(selector)
 const storage = {
     load() {
         try {
-            return JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? {}
+            const raw = JSON.parse(localStorage.getItem(STORAGE_KEY))
+            return raw && typeof raw === 'object' ? raw : {}
         } catch {
             return {}
         }
@@ -26,23 +32,68 @@ const storage = {
     },
 }
 
-const saved = storage.load()
-const settings = {
-    fontSize: matchMedia('(max-width: 640px)').matches ? 17 : 19,
-    lineHeight: 'normal',
-    font: 'mincho',
-    writing: 'vertical',
-    ruby: 'on',
-    theme: 'auto',
-    ...saved.settings,
+function sanitizeSettings(raw) {
+    const s = raw && typeof raw === 'object' ? raw : {}
+    const defaultSize = matchMedia('(max-width: 640px)').matches ? 17 : 19
+    const fontSize = FONT_SIZES.includes(s.fontSize) ? s.fontSize : defaultSize
+    return {
+        fontSize,
+        lineHeight: s.lineHeight in LINE_HEIGHTS ? s.lineHeight : 'normal',
+        font: VALID_FONTS.has(s.font) ? s.font : 'mincho',
+        writing: VALID_WRITING.has(s.writing) ? s.writing : 'vertical',
+        ruby: VALID_RUBY.has(s.ruby) ? s.ruby : 'on',
+        theme: VALID_THEMES.has(s.theme) ? s.theme : 'auto',
+    }
 }
-let position = saved.position ?? null // { path, anchor }
+
+function sanitizeAnchor(raw) {
+    if (!raw || typeof raw !== 'object') return null
+    const block = Number.isInteger(raw.block) && raw.block >= 0 ? raw.block : 0
+    const offset = Number.isInteger(raw.offset) && raw.offset >= 0 ? raw.offset : 0
+    return { block, offset }
+}
+
+function sanitizeBookmarks(raw) {
+    if (!Array.isArray(raw)) return []
+    const seen = new Set()
+    const out = []
+    for (const item of raw) {
+        if (!item || typeof item !== 'object' || typeof item.path !== 'string' || !item.path) continue
+        const anchor = sanitizeAnchor(item.anchor)
+        if (!anchor) continue
+        const id = typeof item.id === 'string' && item.id && !seen.has(item.id)
+            ? item.id : `bm-${out.length}-${anchor.block}-${anchor.offset}`
+        seen.add(id)
+        out.push({
+            id,
+            path: item.path,
+            anchor,
+            chapter: typeof item.chapter === 'string' ? item.chapter.slice(0, 80) : '',
+            subheading: typeof item.subheading === 'string' ? item.subheading.slice(0, 80) : '',
+            excerpt: typeof item.excerpt === 'string' ? item.excerpt.slice(0, 120) : '',
+            createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        })
+        if (out.length >= MAX_BOOKMARKS) break
+    }
+    return out
+}
+
+const saved = storage.load()
+const settings = sanitizeSettings(saved.settings)
+let position = saved.position && typeof saved.position.path === 'string'
+    ? { path: saved.position.path, anchor: sanitizeAnchor(saved.position.anchor) } : null
+let bookmarks = sanitizeBookmarks(saved.bookmarks)
 
 let persistTimer
+const persistNow = () => {
+    clearTimeout(persistTimer)
+    storage.save({ settings, position, bookmarks })
+}
 const persist = () => {
     clearTimeout(persistTimer)
-    persistTimer = setTimeout(() => storage.save({ settings, position }), 300)
+    persistTimer = setTimeout(persistNow, 300)
 }
+addEventListener('pagehide', persistNow)
 
 // ---- loading ---------------------------------------------------------------
 
@@ -95,19 +146,25 @@ class App {
     index = null
     weights = []
     chromeVisible = false
-    #highlightTimer
+    #tocTab = 'toc'
+    #searchQuery = ''
+    #searchHits = []
+    #searchTotal = 0
+    #searchHitIndex = -1
+    #searchButtons = []
 
     async start() {
         this.applySettings({ relayout: false })
         loader.message('本を読み込んでいます…')
-        const buffer = await fetchWithProgress(BOOK_URL, f => loader.progress(f * .85))
+        const buffer = await fetchWithProgress(BOOK_URL, f => loader.progress(f * .8))
         loader.message('書体を準備しています…')
         this.book = await Book.open(buffer)
+        loader.progress(.88)
         this.#injectBookStyles()
         await this.book.loadFonts().catch(e => console.warn('Font loading failed', e))
         loader.progress(1)
 
-        this.weights = this.book.spine.map(s => s.size)
+        this.weights = this.book.spine.map((s, i) => i === 0 ? 0 : s.size)
         this.pager = new Pager({
             stage: $('#stage'),
             viewport: $('#viewport'),
@@ -118,6 +175,7 @@ class App {
         this.pager.addEventListener('relocate', e => this.#onRelocate(e.detail))
 
         this.#renderMetadata()
+        this.#renderBookmarks()
         this.#bindNavigation()
         this.#bindPanels()
         this.#bindSettings()
@@ -151,6 +209,8 @@ class App {
         const build = (items, parent) => {
             for (const item of items) {
                 const li = document.createElement('li')
+                const row = document.createElement('div')
+                row.className = 'toc-row'
                 const a = document.createElement('a')
                 a.href = '#'
                 const [, num, rest] = item.label.match(/^([一二三四五六七八九〇十]+)\s+(.+)$/) ?? []
@@ -166,7 +226,8 @@ class App {
                     this.closePanels()
                     this.goToPath(item.path, item.fragment)
                 })
-                li.append(a)
+                row.append(a)
+                li.append(row)
                 if (item.children.length) {
                     const ol = document.createElement('ol')
                     build(item.children, ol)
@@ -188,9 +249,64 @@ class App {
         spine.forEach((s, i) => s.title ??= i === 0 ? '表紙' : '')
     }
 
+    async #enhanceTocWithSubheadings() {
+        const anchors = document.querySelectorAll('#toc-list > li > .toc-row > a[data-path]')
+        for (const a of anchors) {
+            const li = a.closest('li')
+            if (li.querySelector('ol')) continue
+            const sectionIndex = this.book.spineIndexOf(a.dataset.path)
+            if (sectionIndex < 0) continue
+            const headings = await this.book.sectionHeadings(sectionIndex)
+            if (!headings.length) continue
+
+            const subId = `toc-sub-${sectionIndex}`
+            const toggle = document.createElement('button')
+            toggle.className = 'toc-toggle'
+            toggle.type = 'button'
+            toggle.setAttribute('aria-expanded', 'false')
+            toggle.setAttribute('aria-controls', subId)
+            toggle.setAttribute('aria-label', `${a.textContent.trim()}の小見出しを開く`)
+            toggle.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>'
+
+            const sub = document.createElement('ol')
+            sub.id = subId
+            sub.className = 'toc-sublist'
+            sub.hidden = true
+
+            const hasH2 = headings.some(h => h.level === 2)
+            for (const h of headings) {
+                const subLi = document.createElement('li')
+                const subA = document.createElement('a')
+                subA.href = '#'
+                if (hasH2 && h.level === 3) subA.className = 'toc-level-3'
+                subA.dataset.section = String(sectionIndex)
+                subA.dataset.block = String(h.block)
+                subA.textContent = h.label
+                subA.addEventListener('click', e => {
+                    e.preventDefault()
+                    this.closePanels()
+                    this.goToBlock(sectionIndex, h.block)
+                })
+                subLi.append(subA)
+                sub.append(subLi)
+            }
+
+            toggle.addEventListener('click', () => {
+                const expanded = sub.hidden
+                sub.hidden = !expanded
+                toggle.setAttribute('aria-expanded', String(expanded))
+                toggle.setAttribute('aria-label', `${a.textContent.trim()}の小見出しを${expanded ? '閉じる' : '開く'}`)
+            })
+
+            a.parentElement.append(toggle)
+            li.append(sub)
+        }
+        this.#syncTocCurrent()
+    }
+
     async #restorePosition() {
         const index = position ? this.book.spineIndexOf(position.path) : -1
-        if (index >= 0) await this.pager.display(index, { anchor: position.anchor })
+        if (index >= 0) await this.pager.display(index, position.anchor ? { anchor: position.anchor } : { page: 0 })
         else {
             await this.pager.display(0)
             const touch = matchMedia('(pointer: coarse)').matches
@@ -203,9 +319,12 @@ class App {
     async #buildIndex() {
         try {
             this.index = await SearchIndex.build(this.book)
-            this.weights = this.index.lengths.map((n, i) => Math.max(n, i === 0 ? 1 : 0) || 1)
+            this.weights = this.index.lengths.map((n, i) => i === 0 ? 0 : Math.max(n, 1))
+            // Only show the ruby display setting when the EPUB actually contains ruby markup.
+            $('#setting-ruby').hidden = !this.index.hasRuby
             this.#updateProgress()
             if (!$('#search-panel').hidden) this.runSearch()
+            await this.#enhanceTocWithSubheadings()
         } catch (e) {
             console.error('Indexing failed', e)
         }
@@ -216,15 +335,33 @@ class App {
     async goToPath(path, fragment) {
         const index = this.book.spineIndexOf(path)
         if (index < 0) return
+        this.#dismissToast()
+        this.#clearHighlight()
         await this.pager.display(index, fragment ? { fragment } : { page: 0 })
     }
 
+    async goToBlock(section, block) {
+        this.#dismissToast()
+        this.#clearHighlight()
+        await this.pager.display(section, { block })
+    }
+
+    async goToAnchor(path, anchor) {
+        const index = this.book.spineIndexOf(path)
+        if (index < 0) return
+        this.#dismissToast()
+        this.#clearHighlight()
+        await this.pager.display(index, { anchor })
+    }
+
     next() {
+        this.#dismissToast()
         this.#clearHighlight()
         return this.pager.next()
     }
 
     prev() {
+        this.#dismissToast()
         this.#clearHighlight()
         return this.pager.prev()
     }
@@ -246,7 +383,12 @@ class App {
             const typing = e.target.closest?.('input, textarea, [contenteditable]')
             if (e.key === 'Escape') {
                 if (this.closePanels()) return
+                if (!this.#searchNavHidden) return this.#dismissSearchNav()
                 return this.setChrome(false)
+            }
+            if (e.key === 'F3' && this.#searchHits.length && !this.panelOpen) {
+                e.preventDefault()
+                return this.#stepSearchHit(e.shiftKey ? -1 : 1)
             }
             if (typing || this.panelOpen) return
             switch (e.key) {
@@ -254,11 +396,23 @@ class App {
                 case 'ArrowRight': this.goRight(); break
                 case 'ArrowDown': case 'PageDown': this.next(); break
                 case 'ArrowUp': case 'PageUp': this.prev(); break
-                case ' ': e.shiftKey ? this.prev() : this.next(); break
+                case ' ':
+                    if (e.target.closest?.('button, a[href], summary, select, [role="button"], [role="tab"]')) return
+                    e.shiftKey ? this.prev() : this.next()
+                    break
                 case 'Home': this.pager.display(this.pager.section, { page: 0 }); break
                 case 'End': this.pager.display(this.pager.section, { page: 'last' }); break
                 case 't': case 'T': this.openPanel('toc'); break
+                case 'b': case 'B': this.toggleBookmark(); break
                 case '/': this.openPanel('search'); break
+                case 'n':
+                    if (!this.#searchNavHidden) this.#stepSearchHit(1)
+                    else return
+                    break
+                case 'N':
+                    if (!this.#searchNavHidden) this.#stepSearchHit(-1)
+                    else return
+                    break
                 default: return
             }
             e.preventDefault()
@@ -315,6 +469,8 @@ class App {
 
         $('#edge-left').addEventListener('click', () => this.goLeft())
         $('#edge-right').addEventListener('click', () => this.goRight())
+        $('#cover-hint').addEventListener('click', () => this.next())
+        $('#bookmark-button').addEventListener('click', () => this.toggleBookmark())
 
         // Links inside the book (e.g. its own table of contents).
         $('#content').addEventListener('click', e => {
@@ -334,19 +490,142 @@ class App {
         const slider = $('#slider')
         const preview = $('#slider-preview')
         slider.addEventListener('input', () => {
-            const { section } = this.#fractionToLocation(slider.value / 1000)
-            preview.hidden = false
-            preview.textContent = this.book.spine[section].title || ''
             const ratio = slider.value / 1000
+            const { section } = this.#fractionToLocation(ratio)
+            const title = this.book.spine[section].title || ''
+            const percent = Math.round(ratio * 100)
+            preview.hidden = false
+            preview.textContent = section === 0 ? title : `${title} ・ ${percent}%`
             const pos = slider.dir === 'rtl' ? 1 - ratio : ratio
             preview.style.left = `calc(${pos * 100}% + ${(0.5 - pos) * 16}px)`
             this.#paintSlider()
         })
         slider.addEventListener('change', async () => {
             preview.hidden = true
+            this.#clearHighlight()
             const { section, fraction } = this.#fractionToLocation(slider.value / 1000)
             await this.pager.display(section, { fraction })
         })
+    }
+
+    // ---- bookmarks ------------------------------------------------------
+
+    #bookmarksOnCurrentPage() {
+        if (!this.pager || this.pager.section < 0 || this.pager.isCover) return []
+        const path = this.book.spine[this.pager.section]?.path
+        if (!path) return []
+        return bookmarks.filter(b => b.path === path && this.pager.pageOfAnchor(b.anchor) === this.pager.page)
+    }
+
+    toggleBookmark() {
+        if (!this.pager || this.pager.section < 0 || this.pager.isCover) return
+        const existing = this.#bookmarksOnCurrentPage()
+        if (existing.length) {
+            const ids = new Set(existing.map(b => b.id))
+            bookmarks = bookmarks.filter(b => !ids.has(b.id))
+            this.#renderBookmarks()
+            this.#updateBookmarkState()
+            persist()
+            this.toast('しおりを外しました', 2200)
+            return
+        }
+        const section = this.pager.section
+        const path = this.book.spine[section].path
+        const anchor = this.pager.currentAnchor()
+        const heading = this.pager.currentHeading()
+        bookmarks.push({
+            id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            path,
+            anchor,
+            chapter: this.book.spine[section].title ?? '',
+            subheading: heading?.label ?? '',
+            excerpt: this.pager.excerptAt(anchor),
+            createdAt: Date.now(),
+        })
+        bookmarks.sort((a, b) => {
+            const sa = this.book.spineIndexOf(a.path)
+            const sb = this.book.spineIndexOf(b.path)
+            if (sa !== sb) return sa - sb
+            if (a.anchor.block !== b.anchor.block) return a.anchor.block - b.anchor.block
+            return a.anchor.offset - b.anchor.offset
+        })
+        if (bookmarks.length > MAX_BOOKMARKS) bookmarks.length = MAX_BOOKMARKS
+        this.#renderBookmarks()
+        this.#updateBookmarkState()
+        persist()
+        this.toast('しおりを挟みました', 2200)
+    }
+
+    #removeBookmark(id) {
+        bookmarks = bookmarks.filter(b => b.id !== id)
+        this.#renderBookmarks()
+        this.#updateBookmarkState()
+        persist()
+    }
+
+    #updateBookmarkState() {
+        if (!this.pager || this.pager.section < 0) return
+        const button = $('#bookmark-button')
+        const ribbon = $('#bookmark-ribbon')
+        const disabled = this.pager.isCover
+        const active = !disabled && this.#bookmarksOnCurrentPage().length > 0
+        button.disabled = disabled
+        button.setAttribute('aria-pressed', String(active))
+        button.setAttribute('aria-label', active ? 'しおりを外す' : 'しおりを挟む')
+        button.title = active ? 'しおりを外す (B)' : 'しおりを挟む (B)'
+        ribbon.hidden = !active
+
+        const activeIds = new Set(active ? this.#bookmarksOnCurrentPage().map(b => b.id) : [])
+        for (const el of document.querySelectorAll('#bookmarks-list .bookmark-jump'))
+            el.setAttribute('aria-current', String(activeIds.has(el.dataset.id)))
+    }
+
+    #renderBookmarks() {
+        const list = $('#bookmarks-list')
+        const empty = $('#bookmarks-empty')
+        const badge = $('#bookmarks-badge')
+        list.replaceChildren()
+        empty.hidden = bookmarks.length > 0
+        badge.hidden = bookmarks.length === 0
+        badge.textContent = String(bookmarks.length)
+
+        const activeIds = new Set(this.pager?.section >= 0
+            ? this.#bookmarksOnCurrentPage().map(b => b.id) : [])
+
+        for (const bm of bookmarks) {
+            const li = document.createElement('li')
+            li.className = 'bookmark-item'
+
+            const jump = document.createElement('button')
+            jump.type = 'button'
+            jump.className = 'bookmark-jump'
+            jump.dataset.id = bm.id
+            jump.setAttribute('aria-current', String(activeIds.has(bm.id)))
+
+            const heading = document.createElement('span')
+            heading.className = 'bookmark-heading'
+            heading.textContent = bm.subheading ? `${bm.chapter} — ${bm.subheading}` : bm.chapter
+
+            const excerpt = document.createElement('span')
+            excerpt.className = 'bookmark-excerpt'
+            excerpt.textContent = bm.excerpt || bm.chapter
+
+            jump.append(heading, excerpt)
+            jump.addEventListener('click', () => {
+                this.closePanels()
+                this.goToAnchor(bm.path, bm.anchor)
+            })
+
+            const remove = document.createElement('button')
+            remove.type = 'button'
+            remove.className = 'icon-button bookmark-remove'
+            remove.setAttribute('aria-label', `${bm.chapter}のしおりを削除`)
+            remove.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>'
+            remove.addEventListener('click', () => this.#removeBookmark(bm.id))
+
+            li.append(jump, remove)
+            list.append(li)
+        }
     }
 
     // ---- chrome & panels ------------------------------------------------
@@ -355,11 +634,19 @@ class App {
         const el = $('#toast')
         el.textContent = message
         el.hidden = false
+        document.body.classList.add('toast-visible')
         clearTimeout(this.toastTimer)
-        this.toastTimer = setTimeout(() => el.hidden = true, duration)
+        this.toastTimer = setTimeout(() => this.#dismissToast(), duration)
+    }
+
+    #dismissToast() {
+        clearTimeout(this.toastTimer)
+        $('#toast').hidden = true
+        document.body.classList.remove('toast-visible')
     }
 
     setChrome(visible) {
+        if (visible) this.#dismissToast()
         this.chromeVisible = visible
         document.body.classList.toggle('chrome-visible', visible)
         if (!visible) this.#closeSettings()
@@ -369,7 +656,18 @@ class App {
         return !$('#toc-panel').hidden || !$('#search-panel').hidden
     }
 
+    #setTocTab(tab) {
+        this.#tocTab = tab === 'bookmarks' ? 'bookmarks' : 'toc'
+        const isToc = this.#tocTab === 'toc'
+        $('#tab-toc').setAttribute('aria-selected', String(isToc))
+        $('#tab-bookmarks').setAttribute('aria-selected', String(!isToc))
+        $('#toc-view').hidden = !isToc
+        $('#bookmarks-view').hidden = isToc
+        if (!isToc) this.#updateBookmarkState()
+    }
+
     openPanel(name) {
+        this.#dismissToast()
         this.closePanels()
         this.#closeSettings()
         const panel = $(`#${name}-panel`)
@@ -377,10 +675,20 @@ class App {
         $('#scrim').hidden = false
         this.lastFocus = document.activeElement
         if (name === 'search') {
-            $('#search-input').focus()
-            $('#search-input').select()
+            if (!$('#search-input').value.trim())
+                $('#search-status').textContent = '旧字体・異体字でも検索できます'
+            const active = this.#searchButtons[this.#searchHitIndex]
+            if (active) {
+                active.scrollIntoView({ block: 'center' })
+                active.focus({ preventScroll: true })
+            } else {
+                $('#search-input').focus()
+                $('#search-input').select()
+            }
         } else {
-            const current = panel.querySelector('[aria-current="true"]')
+            const view = $(this.#tocTab === 'bookmarks' ? '#bookmarks-view' : '#toc-view')
+            const current = Array.from(view.querySelectorAll('[aria-current="true"]'))
+                .find(el => el.offsetParent !== null)
             current?.scrollIntoView({ block: 'center' })
             ;(current ?? panel.querySelector('[data-close]')).focus({ preventScroll: true })
         }
@@ -397,10 +705,11 @@ class App {
         return closed || this.#closeSettings()
     }
 
-    #closeSettings() {
+    #closeSettings({ restoreFocus = false } = {}) {
         const open = !$('#settings-panel').hidden
         $('#settings-panel').hidden = true
         $('#settings-button').setAttribute('aria-expanded', 'false')
+        if (open && restoreFocus) $('#settings-button').focus({ preventScroll: true })
         return open
     }
 
@@ -411,11 +720,24 @@ class App {
         for (const button of document.querySelectorAll('[data-close]'))
             button.addEventListener('click', () => this.closePanels())
 
+        $('#tab-toc').addEventListener('click', () => this.#setTocTab('toc'))
+        $('#tab-bookmarks').addEventListener('click', () => this.#setTocTab('bookmarks'))
+        $('.panel-tabs').addEventListener('keydown', e => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            e.preventDefault()
+            const next = this.#tocTab === 'toc' ? 'bookmarks' : 'toc'
+            this.#setTocTab(next)
+            $(next === 'toc' ? '#tab-toc' : '#tab-bookmarks').focus()
+        })
+
         // Keep keyboard focus inside an open panel.
         document.addEventListener('focusin', e => {
             const panel = document.querySelector('.panel:not([hidden])')
-            if (panel && !panel.contains(e.target))
-                panel.querySelector('input, a, button')?.focus()
+            if (panel && !panel.contains(e.target)) {
+                const target = Array.from(panel.querySelectorAll('input, a[href], button'))
+                    .find(el => el.offsetParent !== null)
+                target?.focus()
+            }
         })
     }
 
@@ -428,6 +750,7 @@ class App {
         root.dataset.theme = settings.theme
         root.dataset.font = settings.font
         root.dataset.ruby = settings.ruby
+        root.dataset.writing = settings.writing
         root.style.setProperty('--font-size', `${settings.fontSize}px`)
         root.style.setProperty('--line-height', LINE_HEIGHTS[settings.lineHeight] ?? LINE_HEIGHTS.normal)
 
@@ -442,7 +765,10 @@ class App {
         const vertical = settings.writing === 'vertical'
         $('#slider').dir = vertical ? 'rtl' : 'ltr'
         $('#edge-left').setAttribute('aria-label', vertical ? '次のページ' : '前のページ')
+        $('#edge-left').title = vertical ? '次のページ' : '前のページ'
         $('#edge-right').setAttribute('aria-label', vertical ? '前のページ' : '次のページ')
+        $('#edge-right').title = vertical ? '前のページ' : '次のページ'
+        $('#cover-hint').textContent = vertical ? '← めくって読み始める' : 'めくって読み始める →'
 
         const dark = settings.theme === 'dark'
             || (settings.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches)
@@ -452,9 +778,12 @@ class App {
             meta.name = 'theme-color'
             document.head.append(meta)
         }
-        meta.content = dark ? '#18171b' : settings.theme === 'sepia' ? '#f3ecdb' : '#fbfaf6'
+        meta.content = dark ? '#17161a' : settings.theme === 'sepia' ? '#f2ead8' : '#faf8f3'
 
-        if (relayout && this.pager) this.pager.relayout({ vertical, anchor })
+        if (relayout && this.pager) {
+            this.pager.relayout({ vertical, anchor })
+            this.#updateEdgeStates()
+        }
         persist()
     }
 
@@ -472,6 +801,12 @@ class App {
                 && !$('#stage').contains(e.target))
                 this.#closeSettings()
         }, true)
+        panel.addEventListener('keydown', e => {
+            if (e.key === 'Escape') {
+                e.stopPropagation()
+                this.#closeSettings({ restoreFocus: true })
+            }
+        })
 
         for (const group of document.querySelectorAll('.segmented[data-setting]')) {
             group.addEventListener('click', e => {
@@ -495,6 +830,10 @@ class App {
 
     // ---- search ---------------------------------------------------------
 
+    get #searchNavHidden() {
+        return $('#search-nav').hidden
+    }
+
     #bindSearch() {
         let timer
         $('#search-input').addEventListener('input', () => {
@@ -507,6 +846,10 @@ class App {
             this.runSearch()
             $('#search-results button')?.focus()
         })
+        $('#search-prev').addEventListener('click', () => this.#stepSearchHit(-1))
+        $('#search-next').addEventListener('click', () => this.#stepSearchHit(1))
+        $('#search-nav-list').addEventListener('click', () => this.openPanel('search'))
+        $('#search-nav-close').addEventListener('click', () => this.#dismissSearchNav())
     }
 
     runSearch() {
@@ -514,16 +857,27 @@ class App {
         const status = $('#search-status')
         const list = $('#search-results')
         list.replaceChildren()
-        if (!query) return status.textContent = ''
+        this.#dismissSearchNav()
+        this.#searchQuery = query
+        this.#searchHits = []
+        this.#searchTotal = 0
+        this.#searchButtons = []
+
+        if (!query) {
+            status.textContent = '旧字体・異体字でも検索できます'
+            return
+        }
         if (!this.index) return status.textContent = '検索の準備をしています…'
 
         const { results, total } = this.index.search(query)
+        this.#searchHits = results
+        this.#searchTotal = total
         status.textContent = total
             ? `${total.toLocaleString('ja-JP')} 件見つかりました${total > results.length ? `（先頭 ${results.length} 件を表示）` : ''}`
             : '見つかりませんでした'
 
         let lastSection = -1
-        for (const hit of results) {
+        results.forEach((hit, idx) => {
             if (hit.section !== lastSection) {
                 lastSection = hit.section
                 const group = document.createElement('li')
@@ -539,53 +893,133 @@ class App {
             mark.textContent = hit.match
             text.append(hit.before, mark, hit.after)
             button.append(text)
-            button.addEventListener('click', () => this.#showHit(hit))
+            button.addEventListener('click', () => this.#showHitByIndex(idx))
             li.append(button)
             list.append(li)
-        }
+            this.#searchButtons.push(button)
+        })
     }
 
-    async #showHit(hit) {
+    async #showHitByIndex(index) {
+        const hits = this.#searchHits
+        if (!hits.length) return
+        const i = ((index % hits.length) + hits.length) % hits.length
+        this.#searchHitIndex = i
+        const hit = hits[i]
+
         this.closePanels()
-        await this.pager.display(hit.section, { anchor: hit.start })
+        const ok = await this.pager.display(hit.section, { anchor: hit.start })
+        if (!ok) return
+
         this.#clearHighlight()
-        const range = this.pager.rangeFromAnchors(hit.start, hit.end)
-        if (range && globalThis.Highlight && CSS.highlights) {
-            CSS.highlights.set('search-hit', new Highlight(range))
-            this.#highlightTimer = setTimeout(() => this.#clearHighlight(), 8000)
+        if (globalThis.Highlight && CSS.highlights) {
+            const others = []
+            for (let k = 0; k < hits.length; k++) {
+                if (k === i || hits[k].section !== hit.section) continue
+                const r = this.pager.rangeFromAnchors(hits[k].start, hits[k].end)
+                if (r) others.push(r)
+            }
+            if (others.length) CSS.highlights.set('search-hits', new Highlight(...others))
+            const activeRange = this.pager.rangeFromAnchors(hit.start, hit.end)
+            if (activeRange) CSS.highlights.set('search-hit', new Highlight(activeRange))
         }
+
+        for (let k = 0; k < this.#searchButtons.length; k++)
+            this.#searchButtons[k].setAttribute('aria-current', String(k === i))
+
+        this.#renderSearchNav()
+    }
+
+    #stepSearchHit(delta) {
+        if (!this.#searchHits.length) return
+        const next = this.#searchHitIndex < 0
+            ? (delta > 0 ? 0 : this.#searchHits.length - 1)
+            : this.#searchHitIndex + delta
+        this.#showHitByIndex(next)
+    }
+
+    #renderSearchNav() {
+        const nav = $('#search-nav')
+        const count = this.#searchHits.length
+        if (!count || this.#searchHitIndex < 0) {
+            nav.hidden = true
+            document.body.classList.remove('search-nav-visible')
+            return
+        }
+        $('#search-nav-query').textContent = this.#searchQuery
+        const totalLabel = this.#searchTotal > count ? `${count}+` : String(count)
+        $('#search-nav-count').textContent = `${this.#searchHitIndex + 1} / ${totalLabel}`
+        $('#search-prev').disabled = count <= 1
+        $('#search-next').disabled = count <= 1
+        nav.hidden = false
+        document.body.classList.add('search-nav-visible')
+    }
+
+    #dismissSearchNav() {
+        this.#clearHighlight()
+        this.#searchHitIndex = -1
+        for (const b of this.#searchButtons) b.removeAttribute('aria-current')
+        $('#search-nav').hidden = true
+        document.body.classList.remove('search-nav-visible')
     }
 
     #clearHighlight() {
-        clearTimeout(this.#highlightTimer)
         CSS.highlights?.delete('search-hit')
+        CSS.highlights?.delete('search-hits')
     }
 
     // ---- progress -------------------------------------------------------
 
     #fractionToLocation(fraction) {
+        if (fraction <= 0) return { section: 0, fraction: 0 }
         const total = this.weights.reduce((a, b) => a + b, 0)
+        if (!total) return { section: 0, fraction: 0 }
         let target = fraction * total
         for (let i = 0; i < this.weights.length; i++) {
-            if (target <= this.weights[i] || i === this.weights.length - 1)
-                return { section: i, fraction: Math.max(0, Math.min(1, target / this.weights[i])) }
-            target -= this.weights[i]
+            const w = this.weights[i]
+            if (w <= 0) continue
+            if (target <= w || i === this.weights.length - 1)
+                return { section: i, fraction: Math.max(0, Math.min(1, target / w)) }
+            target -= w
         }
-        return { section: 0, fraction: 0 }
+        return { section: this.weights.length - 1, fraction: 1 }
     }
 
     #bookFraction() {
         const { section, page, pages } = this.pager
+        if (section <= 0 && this.pager.isCover) return 0
         const total = this.weights.reduce((a, b) => a + b, 0)
+        if (!total) return 0
         const before = this.weights.slice(0, section).reduce((a, b) => a + b, 0)
-        const within = pages > 1 ? page / (pages - 1) : 1
-        return total ? (before + this.weights[section] * within) / total : 0
+        const last = this.weights.length - 1
+        const within = pages > 1 ? page / (pages - 1) : (section === last ? 1 : 0.5)
+        return Math.max(0, Math.min(1, (before + this.weights[section] * within) / total))
     }
 
     #paintSlider() {
         const slider = $('#slider')
         slider.style.setProperty('--fill', `${slider.value / 10}%`)
         slider.style.setProperty('--fill-dir', slider.dir === 'rtl' ? 'to left' : 'to right')
+    }
+
+    #updateEdgeStates() {
+        if (!this.pager) return
+        const vertical = this.pager.vertical
+        $('#edge-left').disabled = vertical ? this.pager.atEnd : this.pager.atStart
+        $('#edge-right').disabled = vertical ? this.pager.atStart : this.pager.atEnd
+    }
+
+    #syncTocCurrent() {
+        if (!this.pager || this.pager.section < 0) return
+        const section = this.pager.section
+        const path = this.book.spine[section].path
+        const heading = this.pager.currentHeading()
+        for (const a of document.querySelectorAll('#toc-list a[data-path]'))
+            a.setAttribute('aria-current', String(a.dataset.path === path))
+        for (const a of document.querySelectorAll('#toc-list .toc-sublist a')) {
+            const match = heading && Number(a.dataset.section) === section && Number(a.dataset.block) === heading.block
+            a.setAttribute('aria-current', String(Boolean(match)))
+        }
     }
 
     #updateProgress() {
@@ -595,23 +1029,35 @@ class App {
         if (document.activeElement !== slider || $('#slider-preview').hidden)
             slider.value = Math.round(fraction * 1000)
         this.#paintSlider()
+
         const title = this.book.spine[section].title ?? ''
+        const heading = this.pager.currentHeading()
+        const fullTitle = heading ? `${title}　—　${heading.label}` : title
         const percent = `${Math.round(fraction * 100)}%`
-        $('#chapter-label').textContent = title
+
+        $('#chapter-label').textContent = fullTitle
         $('#progress-label').textContent = `${page + 1} / ${pages} ページ ・ ${percent}`
-        $('#running-head').textContent = this.pager.isCover ? '' : title
+        $('#running-head').textContent = this.pager.isCover ? '' : fullTitle
         $('#folio').textContent = this.pager.isCover ? '' : `${page + 1} / ${pages}`
+        $('#cover-hint').hidden = !this.pager.isCover || this.pager.atEnd
+
+        if (this.index) {
+            const totalChars = this.index.lengths.reduce((a, b) => a + b, 0)
+            const approxMan = (totalChars / 10000).toFixed(1)
+            $('#card-meta').textContent = `約 ${approxMan} 万字 ・ 読了 ${percent}`
+        }
+
+        this.#updateEdgeStates()
+        this.#updateBookmarkState()
     }
 
     #onRelocate({ section }) {
         this.#updateProgress()
-        const path = this.book.spine[section].path
-        for (const a of document.querySelectorAll('#toc-list a'))
-            a.setAttribute('aria-current', String(a.dataset.path === path))
+        this.#syncTocCurrent()
         // Anchors need layout, so compute them after the frame is painted.
         requestAnimationFrame(() => {
             if (this.pager.section !== section) return
-            position = { path, anchor: this.pager.currentAnchor() }
+            position = { path: this.book.spine[section].path, anchor: this.pager.currentAnchor() }
             persist()
         })
     }
